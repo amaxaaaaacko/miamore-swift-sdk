@@ -182,6 +182,7 @@ Server endpoint: `GET /v1/sdk/subscriptionStatus`.
 
 SDK method:
 - `getSubscriptionStatus()` → returns `expiresAt`, `isActive`, `source`, `provider`, `currentSubscriptionStatus`, `billingPlanType`, optional `commitment` details, web payment fields when entitlement comes from Stripe/Solidgate/Paddle, and `customerEmail` (the payer email, or the email the user restored a purchase with; `nil` when unknown).
+  Only `is_active` is required: an unknown `environment` / `source` / `provider` value decodes as `.unknown`, a missing `environment` as `.unknown` and a missing `original_transaction_id` as `""`, so a backend change never fails the whole status.
 
 **Current backend logic:** `isActive = expires_at > now`, except terminal/problem statuses such as billing retry, refund, or expiration are treated as inactive.
 

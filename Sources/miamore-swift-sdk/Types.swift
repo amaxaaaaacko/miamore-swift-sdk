@@ -1,9 +1,37 @@
 import Foundation
 
+/// A backend string enum that decodes a new or oddly formatted value as `fallback` instead of failing,
+/// so one unexpected field never costs the app a whole response.
+protocol LenientStringDecodable: RawRepresentable where RawValue == String {
+  static var decodableCases: [Self] { get }
+  static var fallback: Self { get }
+}
+
+extension LenientStringDecodable {
+  /// Matches a case's raw value ignoring case and surrounding whitespace.
+  init(lenientRawValue raw: String) {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    self = Self.decodableCases.first { $0.rawValue.caseInsensitiveCompare(trimmed) == .orderedSame } ?? Self.fallback
+  }
+
+  init(lenientFrom decoder: Decoder) throws {
+    self.init(lenientRawValue: try decoder.singleValueContainer().decode(String.self))
+  }
+}
+
 public enum MiaMoreEnvironment: String, Codable, Sendable {
   case prod = "PROD"
   case sandbox = "SANDBOX"
   case unknown = "UNKNOWN"
+
+  public init(from decoder: Decoder) throws {
+    try self.init(lenientFrom: decoder)
+  }
+}
+
+extension MiaMoreEnvironment: LenientStringDecodable {
+  static let decodableCases: [Self] = [.prod, .sandbox, .unknown]
+  static let fallback: Self = .unknown
 }
 
 public enum MiaMoreSubscriptionSource: String, Codable, Sendable {
@@ -12,6 +40,15 @@ public enum MiaMoreSubscriptionSource: String, Codable, Sendable {
   /// A Google Play entitlement, linked via the Android SDK's own `link()` call.
   case android = "android"
   case unknown = "unknown"
+
+  public init(from decoder: Decoder) throws {
+    try self.init(lenientFrom: decoder)
+  }
+}
+
+extension MiaMoreSubscriptionSource: LenientStringDecodable {
+  static let decodableCases: [Self] = [.appStore, .web, .android, .unknown]
+  static let fallback: Self = .unknown
 }
 
 public enum MiaMorePaymentProvider: String, Codable, Sendable {
@@ -21,15 +58,13 @@ public enum MiaMorePaymentProvider: String, Codable, Sendable {
   case unknown
 
   public init(from decoder: Decoder) throws {
-    let container = try decoder.singleValueContainer()
-    let raw = try container.decode(String.self).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    switch raw {
-    case "stripe": self = .stripe
-    case "solidgate": self = .solidgate
-    case "paddle": self = .paddle
-    default: self = .unknown
-    }
+    try self.init(lenientFrom: decoder)
   }
+}
+
+extension MiaMorePaymentProvider: LenientStringDecodable {
+  static let decodableCases: [Self] = [.stripe, .solidgate, .paddle, .unknown]
+  static let fallback: Self = .unknown
 }
 
 public enum MiaMoreLogLevel: String, Codable, Sendable {
@@ -102,6 +137,36 @@ public struct MiaMoreSubscriptionStatus: Codable, Sendable {
     case commitment
     case updatedAt = "updated_at"
     case customerEmail = "customer_email"
+  }
+}
+
+// Declared in an extension so the memberwise initializer stays available.
+extension MiaMoreSubscriptionStatus {
+  /// Only `is_active` is required: a missing or `null` `environment` becomes `.unknown` and a missing
+  /// `original_transaction_id` becomes `""`, so older or newer backends still unlock the app.
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      isActive: try container.decode(Bool.self, forKey: .isActive),
+      expiresAt: try container.decodeIfPresent(Date.self, forKey: .expiresAt),
+      environment: try container.decodeIfPresent(MiaMoreEnvironment.self, forKey: .environment) ?? .unknown,
+      originalTransactionId: try container.decodeIfPresent(String.self, forKey: .originalTransactionId) ?? "",
+      source: try container.decodeIfPresent(MiaMoreSubscriptionSource.self, forKey: .source),
+      provider: try container.decodeIfPresent(MiaMorePaymentProvider.self, forKey: .provider),
+      providerAccountId: try container.decodeIfPresent(String.self, forKey: .providerAccountId),
+      providerChannelId: try container.decodeIfPresent(String.self, forKey: .providerChannelId),
+      providerCustomerId: try container.decodeIfPresent(String.self, forKey: .providerCustomerId),
+      providerSubscriptionId: try container.decodeIfPresent(String.self, forKey: .providerSubscriptionId),
+      currentSubscriptionStatus: try container.decodeIfPresent(String.self, forKey: .currentSubscriptionStatus),
+      productId: try container.decodeIfPresent(String.self, forKey: .productId),
+      priceId: try container.decodeIfPresent(String.self, forKey: .priceId),
+      entitlementId: try container.decodeIfPresent(String.self, forKey: .entitlementId),
+      trialType: try container.decodeIfPresent(String.self, forKey: .trialType),
+      billingPlanType: try container.decodeIfPresent(MiaMoreSDK.BillingPlanType.self, forKey: .billingPlanType),
+      commitment: try container.decodeIfPresent(Commitment.self, forKey: .commitment),
+      updatedAt: try container.decodeIfPresent(Date.self, forKey: .updatedAt),
+      customerEmail: try container.decodeIfPresent(String.self, forKey: .customerEmail)
+    )
   }
 }
 

@@ -65,25 +65,56 @@ private func decodeBillingPlan(_ raw: String) throws -> MiaMoreSDK.BillingPlanTy
     }
   }
 
-  /// Current behavior: `MiaMoreEnvironment` has no lenient decoding, so a new backend value breaks the status.
-  @Test func unknownEnvironmentFailsTheWholeStatus() {
+  /// A new backend value must not cost the app the whole status (and with it `isActive`).
+  @Test func unknownEnvironmentDecodesAsUnknown() throws {
+    let status = try decodeStatus(#"{ "is_active": true, "environment": "STAGING", "original_transaction_id": "" }"#)
+    #expect(status.isActive)
+    #expect(status.environment == .unknown)
+  }
+
+  @Test(arguments: [("prod", MiaMoreEnvironment.prod), (" Sandbox ", .sandbox), ("UNKNOWN", .unknown)])
+  func environmentIsCaseAndWhitespaceInsensitive(raw: String, expected: MiaMoreEnvironment) throws {
+    let status = try decodeStatus(#"{ "is_active": true, "environment": "\#(raw)", "original_transaction_id": "" }"#)
+    #expect(status.environment == expected)
+  }
+
+  @Test func missingEnvironmentAndTransactionIdFallBackToDefaults() throws {
+    let status = try decodeStatus(#"{ "is_active": true }"#)
+    #expect(status.isActive)
+    #expect(status.environment == .unknown)
+    #expect(status.originalTransactionId == "")
+  }
+
+  @Test func nullEnvironmentAndTransactionIdFallBackToDefaults() throws {
+    let status = try decodeStatus(#"{ "is_active": true, "environment": null, "original_transaction_id": null }"#)
+    #expect(status.environment == .unknown)
+    #expect(status.originalTransactionId == "")
+  }
+
+  @Test func unknownSourceDecodesAsUnknown() throws {
+    let status = try decodeStatus(#"{ "is_active": true, "environment": "PROD", "original_transaction_id": "", "source": "huawei" }"#)
+    #expect(status.isActive)
+    #expect(status.source == .unknown)
+  }
+
+  @Test func sourceIsCaseAndWhitespaceInsensitive() throws {
+    let status = try decodeStatus(#"{ "is_active": true, "environment": "PROD", "original_transaction_id": "", "source": " App_Store " }"#)
+    #expect(status.source == .appStore)
+  }
+
+  /// `isActive` is what the app unlocks from; a status without it is not a status.
+  @Test func missingIsActiveStillFails() {
     #expect(throws: DecodingError.self) {
-      _ = try decodeStatus(#"{ "is_active": true, "environment": "STAGING", "original_transaction_id": "" }"#)
+      _ = try decodeStatus(#"{ "environment": "PROD", "original_transaction_id": "" }"#)
     }
   }
 
-  /// Current behavior: `environment` and `original_transaction_id` are required.
-  @Test func missingEnvironmentFailsTheWholeStatus() {
-    #expect(throws: DecodingError.self) {
-      _ = try decodeStatus(#"{ "is_active": true, "original_transaction_id": "" }"#)
-    }
-  }
-
-  /// Current behavior: unlike `provider`, an unknown `source` is not mapped to `.unknown`.
-  @Test func unknownSourceFailsTheWholeStatus() {
-    #expect(throws: DecodingError.self) {
-      _ = try decodeStatus(#"{ "is_active": true, "environment": "PROD", "original_transaction_id": "", "source": "huawei" }"#)
-    }
+  @Test func encodingRoundTripsRawValues() throws {
+    let original = try decodeStatus(#"{ "is_active": true, "environment": "SANDBOX", "original_transaction_id": "1000", "source": "web" }"#)
+    let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+    #expect(json["environment"] as? String == "SANDBOX")
+    #expect(json["source"] as? String == "web")
+    #expect(json["original_transaction_id"] as? String == "1000")
   }
 
   @Test func decodesCommitmentAndBillingPlan() throws {
