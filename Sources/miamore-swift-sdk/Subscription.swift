@@ -1,9 +1,5 @@
 import Foundation
 
-private struct MiaMoreSubscriptionStatusErrorResponse: Decodable {
-  let error: String?
-}
-
 private struct MiaMoreWebClaimResponse: Decodable {
   let found: Bool?
 }
@@ -34,9 +30,7 @@ extension MiaMoreSDK {
     let decoder = JSONDecoder()
     MiaMoreHTTP.decodeISODate(decoder)
 
-    if http.statusCode == 404,
-       let errorResponse = try? JSONDecoder().decode(MiaMoreSubscriptionStatusErrorResponse.self, from: data),
-       errorResponse.error == "not_linked" {
+    if http.statusCode == 404, MiaMoreHTTP.backendErrorCode(in: data) == "not_linked" {
       return MiaMoreSubscriptionStatus(
         isActive: false,
         expiresAt: nil,

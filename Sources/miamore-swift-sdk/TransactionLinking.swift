@@ -18,9 +18,17 @@ extension MiaMoreSDK {
     do {
       try await link(originalTransactionId: originalTransactionId)
     } catch let error where isRetryableLinkFailure(error) {
+      MiaMoreLog.log(
+        .warn,
+        "link failed for transaction \(originalTransactionId) (\(MiaMoreLog.summary(of: error))); left unfinished, will retry on next configure()"
+      )
       return false
     } catch {
       // Not retryable: finishing is safer than replaying the transaction forever.
+      MiaMoreLog.log(
+        .error,
+        "link failed for transaction \(originalTransactionId) (\(MiaMoreLog.summary(of: error))); not retryable, finishing it anyway"
+      )
     }
     await finish()
     return true

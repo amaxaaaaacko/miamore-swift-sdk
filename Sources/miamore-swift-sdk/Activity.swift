@@ -119,9 +119,7 @@ final class MiaMoreAppOpenAutoTracker {
       // (This is conservative: we prefer not losing the event.)
       userDefaults.removeObject(forKey: key(bundleId: cfg.bundleId))
 
-      if cfg.logLevel == .debug {
-        print("[MiaMore] appOpen tracking failed: \(error)")
-      }
+      MiaMoreLog.log(.warn, "appOpen tracking failed (\(MiaMoreLog.summary(of: error))); will retry on next activation")
     }
   }
 }
