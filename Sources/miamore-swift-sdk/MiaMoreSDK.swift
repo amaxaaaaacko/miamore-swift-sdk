@@ -189,37 +189,14 @@ public enum MiaMoreSDK {
 
   /// Advanced: fetch paywall by id or experiment id.
   public static func getPaywall(placement: String?, paywallId: String?, experimentId: String?) async throws -> PaywallResponse {
-    guard let cfg = configuration else { throw SDKError.notConfigured }
+    let (cfg, client) = try configuredClient()
 
-    let url = try MiaMoreHTTP.buildURL(
-      baseURL: cfg.baseURL,
-      path: "/v1/sdk/paywall",
-      query: [
-        URLQueryItem(name: "bundleId", value: cfg.bundleId),
-        URLQueryItem(name: "customerUserId", value: cfg.customerUserId),
-        URLQueryItem(name: "placement", value: placement),
-        URLQueryItem(name: "paywallId", value: paywallId),
-        URLQueryItem(name: "experimentId", value: experimentId),
-      ].compactMap { item in
-        guard let v = item.value, !v.isEmpty else { return nil }
-        return item
-      }
-    )
-
-    var req = URLRequest(url: url)
-    req.httpMethod = "GET"
-    req.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
-    req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-    let (data, resp) = try await URLSession.shared.data(for: req)
-    guard let http = resp as? HTTPURLResponse else { throw SDKError.invalidResponse }
-
-    if http.statusCode >= 300 {
-      let body = String(data: data, encoding: .utf8)
-      throw SDKError.httpError(status: http.statusCode, body: body)
-    }
-
-    let decoder = JSONDecoder()
-    return try decoder.decode(PaywallResponse.self, from: data)
+    let selectors = [
+      URLQueryItem(name: "placement", value: placement),
+      URLQueryItem(name: "paywallId", value: paywallId),
+      URLQueryItem(name: "experimentId", value: experimentId),
+    ]
+    let query = (cfg.identityQuery + selectors).filter { !($0.value ?? "").isEmpty }
+    return try await client.send(.get("/v1/sdk/paywall", query: query), decoding: PaywallResponse.self)
   }
 }

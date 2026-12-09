@@ -11,45 +11,22 @@ extension MiaMoreSDK {
     let customerUserId: String
     let openedAt: String
     let tzOffsetMin: Int
-
-    enum CodingKeys: String, CodingKey {
-      case bundleId
-      case customerUserId
-      case openedAt
-      case tzOffsetMin
-    }
   }
 
   /// Manually track a basic app open event.
   ///
   /// Note: the SDK also auto-tracks this (1 event per ~30 minutes) after `configure()`.
   public static func trackAppOpen() async throws {
-    guard let cfg = configuration else { throw SDKError.notConfigured }
+    let (cfg, client) = try configuredClient()
 
-    let url = try MiaMoreHTTP.buildURL(baseURL: cfg.baseURL, path: "/v1/sdk/appOpen", query: [])
-
-    let tzOffsetMin = TimeZone.current.secondsFromGMT() / 60
+    let secondsPerMinute = 60
     let body = AppOpenBody(
       bundleId: cfg.bundleId,
       customerUserId: cfg.customerUserId,
-      openedAt: ISO8601DateFormatter().string(from: Date()),
-      tzOffsetMin: tzOffsetMin
+      openedAt: MiaMoreJSON.internetDateTimeFormatter.string(from: Date()),
+      tzOffsetMin: TimeZone.current.secondsFromGMT() / secondsPerMinute
     )
-
-    var req = URLRequest(url: url)
-    req.httpMethod = "POST"
-    req.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.setValue("application/json", forHTTPHeaderField: "Accept")
-    req.httpBody = try JSONEncoder().encode(body)
-
-    let (data, resp) = try await URLSession.shared.data(for: req)
-    guard let http = resp as? HTTPURLResponse else { throw SDKError.invalidResponse }
-
-    if http.statusCode >= 300 {
-      let body = String(data: data, encoding: .utf8)
-      throw SDKError.httpError(status: http.statusCode, body: body)
-    }
+    try await client.send(.post("/v1/sdk/appOpen", json: body))
   }
 }
 

@@ -7,6 +7,7 @@ struct RecordedRequest: @unchecked Sendable {
   let method: String
   let headers: [String: String]
   let body: [String: Any]
+  let timeout: TimeInterval
 
   var path: String { url.path }
 
@@ -63,7 +64,8 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
       url: url,
       method: request.httpMethod ?? "GET",
       headers: request.allHTTPHeaderFields ?? [:],
-      body: Self.jsonBody(of: request)
+      body: Self.jsonBody(of: request),
+      timeout: request.timeoutInterval
     )
     let canned = Self.lock.withLock {
       Self.recordedRequests.append(recorded)

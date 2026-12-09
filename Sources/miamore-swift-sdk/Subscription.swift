@@ -1,101 +1,81 @@
 import Foundation
 
-private struct MiaMoreWebClaimResponse: Decodable {
+private struct MiaMoreLinkBody: Encodable {
+  let bundleId: String
+  let customerUserId: String
+  let appAccountToken: String
+  let environment: MiaMoreEnvironment
+  let originalTransactionId: String
+}
+
+private struct MiaMoreWebClaimBody: Encodable {
+  let bundleId: String
+  let customerUserId: String
+  let email: String
+}
+
+private struct MiaMoreWebClaimResponse: Decodable, Sendable {
   let found: Bool?
 }
 
+extension MiaMoreSubscriptionStatus {
+  /// What `getSubscriptionStatus()` returns while the customer has no linked purchase yet.
+  static func notLinked(environment: MiaMoreEnvironment) -> Self {
+    MiaMoreSubscriptionStatus(
+      isActive: false,
+      expiresAt: nil,
+      environment: environment,
+      originalTransactionId: "",
+      source: nil,
+      provider: nil,
+      providerAccountId: nil,
+      providerChannelId: nil,
+      providerCustomerId: nil,
+      providerSubscriptionId: nil,
+      currentSubscriptionStatus: nil,
+      productId: nil,
+      priceId: nil,
+      entitlementId: nil,
+      trialType: nil,
+      billingPlanType: nil,
+      commitment: nil,
+      updatedAt: nil,
+      customerEmail: nil
+    )
+  }
+}
+
 extension MiaMoreSDK {
+  private static let notFoundStatus = 404
+  private static let notLinkedCode = "not_linked"
+
   /// Fetch subscription status from MiaMore backend.
   /// Requires that the user has been linked to Apple `original_transaction_id`.
   public static func getSubscriptionStatus() async throws -> MiaMoreSubscriptionStatus {
-    guard let cfg = configuration else { throw SDKError.notConfigured }
+    let (cfg, client) = try configuredClient()
 
-    let url = try MiaMoreHTTP.buildURL(
-      baseURL: cfg.baseURL,
-      path: "/v1/sdk/subscriptionStatus",
-      query: [
-        URLQueryItem(name: "bundleId", value: cfg.bundleId),
-        URLQueryItem(name: "customerUserId", value: cfg.customerUserId),
-      ]
-    )
-
-    var req = URLRequest(url: url)
-    req.httpMethod = "GET"
-    req.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
-    req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-    let (data, resp) = try await URLSession.shared.data(for: req)
-    guard let http = resp as? HTTPURLResponse else { throw SDKError.invalidResponse }
-
-    let decoder = JSONDecoder()
-    MiaMoreHTTP.decodeISODate(decoder)
-
-    if http.statusCode == 404, MiaMoreHTTP.backendErrorCode(in: data) == "not_linked" {
-      return MiaMoreSubscriptionStatus(
-        isActive: false,
-        expiresAt: nil,
-        environment: cfg.environment,
-        originalTransactionId: "",
-        source: nil,
-        provider: nil,
-        providerAccountId: nil,
-        providerChannelId: nil,
-        providerCustomerId: nil,
-        providerSubscriptionId: nil,
-        currentSubscriptionStatus: nil,
-        productId: nil,
-        priceId: nil,
-        entitlementId: nil,
-        trialType: nil,
-        billingPlanType: nil,
-        commitment: nil,
-        updatedAt: nil,
-        customerEmail: nil
-      )
+    let response = try await client.response(for: .get("/v1/sdk/subscriptionStatus", query: cfg.identityQuery))
+    if response.status == notFoundStatus, MiaMoreHTTP.backendErrorCode(in: response.data) == notLinkedCode {
+      return .notLinked(environment: cfg.environment)
     }
 
-    if http.statusCode >= 300 {
-      let body = String(data: data, encoding: .utf8)
-      throw SDKError.httpError(status: http.statusCode, body: body)
-    }
-
-    return try decoder.decode(MiaMoreSubscriptionStatus.self, from: data)
+    try MiaMoreAPIClient.throwIfFailed(status: response.status, data: response.data)
+    return try MiaMoreAPIClient.decode(MiaMoreSubscriptionStatus.self, from: response.data)
   }
 
   /// Link AppsFlyer `customerUserId` to Apple `original_transaction_id`.
   /// Call this once you know `originalTransactionId`.
   public static func link(originalTransactionId: String, environment: MiaMoreEnvironment? = nil) async throws {
-    guard let cfg = configuration else { throw SDKError.notConfigured }
+    let (cfg, client) = try configuredClient()
 
-    let url = try MiaMoreHTTP.buildURL(
-      baseURL: cfg.baseURL,
-      path: "/v1/sdk/link",
-      query: []
+    let body = MiaMoreLinkBody(
+      bundleId: cfg.bundleId,
+      customerUserId: cfg.customerUserId,
+      appAccountToken: cfg.appAccountToken.uuidString,
+      environment: environment ?? cfg.environment,
+      originalTransactionId: originalTransactionId
     )
-
-    var req = URLRequest(url: url)
-    req.httpMethod = "POST"
-    req.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-    let body: [String: Any] = [
-      "bundleId": cfg.bundleId,
-      "customerUserId": cfg.customerUserId,
-      "appAccountToken": cfg.appAccountToken.uuidString,
-      "environment": (environment ?? cfg.environment).rawValue,
-      "originalTransactionId": originalTransactionId,
-    ]
-
-    req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
-
-    let (data, resp) = try await URLSession.shared.data(for: req)
-    guard let http = resp as? HTTPURLResponse else { throw SDKError.invalidResponse }
-
-    if http.statusCode >= 300 {
-      let bodyStr = String(data: data, encoding: .utf8)
-      throw SDKError.httpError(status: http.statusCode, body: bodyStr)
-    }
+    try await client.send(.post("/v1/sdk/link", json: body))
   }
 
   /// Restore a web purchase by the payer's email (lost deep link, reinstall, another device).
@@ -106,37 +86,11 @@ extension MiaMoreSDK {
   ///
   /// - Returns: whether any web purchase with this email was found, and the refreshed subscription status.
   public static func claimWebPurchase(email: String) async throws -> MiaMoreWebClaimResult {
-    guard let cfg = configuration else { throw SDKError.notConfigured }
+    let (cfg, client) = try configuredClient()
 
-    let url = try MiaMoreHTTP.buildURL(
-      baseURL: cfg.baseURL,
-      path: "/v1/sdk/webClaim",
-      query: []
-    )
+    let body = MiaMoreWebClaimBody(bundleId: cfg.bundleId, customerUserId: cfg.customerUserId, email: email)
+    let claim = try await client.send(.post("/v1/sdk/webClaim", json: body), decoding: MiaMoreWebClaimResponse.self)
 
-    var req = URLRequest(url: url)
-    req.httpMethod = "POST"
-    req.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-    let body: [String: Any] = [
-      "bundleId": cfg.bundleId,
-      "customerUserId": cfg.customerUserId,
-      "email": email,
-    ]
-
-    req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
-
-    let (data, resp) = try await URLSession.shared.data(for: req)
-    guard let http = resp as? HTTPURLResponse else { throw SDKError.invalidResponse }
-
-    if http.statusCode >= 300 {
-      let bodyStr = String(data: data, encoding: .utf8)
-      throw SDKError.httpError(status: http.statusCode, body: bodyStr)
-    }
-
-    let claim = try JSONDecoder().decode(MiaMoreWebClaimResponse.self, from: data)
     let status = try await getSubscriptionStatus()
     return MiaMoreWebClaimResult(found: claim.found ?? false, status: status)
   }
