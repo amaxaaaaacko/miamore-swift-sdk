@@ -36,3 +36,14 @@ enum MiaMoreHTTP {
     }
   }
 }
+
+private struct MiaMoreBackendErrorBody: Decodable {
+  let error: String?
+}
+
+extension MiaMoreHTTP {
+  /// The `error` string of a backend JSON error body such as `{"error":"not_linked"}`, if there is one.
+  static func backendErrorCode(in body: Data) -> String? {
+    (try? JSONDecoder().decode(MiaMoreBackendErrorBody.self, from: body))?.error
+  }
+}

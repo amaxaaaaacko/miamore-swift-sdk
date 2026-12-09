@@ -23,12 +23,12 @@ Internal Swift/iOS SDK. It fetches **paywalls + products**, supports **purchases
 **Xcode:**
 - *File → Add Packages…*
 - URL: `https://github.com/amaxaaaaacko/miamore-swift-sdk`
-- Version: `from 0.1.7`
+- Version: `from 0.1.13`
 
 **Package.swift:**
 
 ```swift
-.package(url: "https://github.com/amaxaaaaacko/miamore-swift-sdk", from: "0.1.7"),
+.package(url: "https://github.com/amaxaaaaacko/miamore-swift-sdk", from: "0.1.13"),
 ```
 
 **Module / target name**
@@ -86,8 +86,9 @@ Currently inferred server-side.
 If you need explicit env switching in the SDK, we will add an optional `environment` parameter.
 
 ### Log level
-Not implemented yet.
-If needed, we can add `logLevel` and surface it to the underlying networking layer.
+`logLevel` (default `.info`) filters what the SDK writes to the unified log (Console.app / Xcode, subsystem `com.miamore.sdk`).
+Failures the SDK recovers from on its own, such as a `link` that will be retried or a failed `appOpen`, are logged as `warn`; use `.none` to silence the SDK.
+Log messages never include customer ids, emails or response bodies.
 
 ---
 
@@ -144,6 +145,8 @@ StoreKit 2 APIs:
 
 The SDK starts a single StoreKit `Transaction.updates` listener from `configure()` so delayed/asynchronous successful purchases can still be linked and finished. Apps should call `configure()` once at launch before opening paywalls.
 
+A transaction is finished only after it has been linked. If linking fails for a reason a retry can fix (offline, timeout, 5xx), the SDK leaves the transaction unfinished and links it again on the next `configure()`; `purchase()` still returns `.success`.
+
 Standard purchase:
 
 ```swift
@@ -180,6 +183,7 @@ Server endpoint: `GET /v1/sdk/subscriptionStatus`.
 
 SDK method:
 - `getSubscriptionStatus()` → returns `expiresAt`, `isActive`, `source`, `provider`, `currentSubscriptionStatus`, `billingPlanType`, optional `commitment` details, web payment fields when entitlement comes from Stripe/Solidgate/Paddle, and `customerEmail` (the payer email, or the email the user restored a purchase with; `nil` when unknown).
+  Only `is_active` is required: an unknown `environment` / `source` / `provider` value decodes as `.unknown`, a missing `environment` as `.unknown` and a missing `original_transaction_id` as `""`, so a backend change never fails the whole status.
 
 **Current backend logic:** `isActive = expires_at > now`, except terminal/problem statuses such as billing retry, refund, or expiration are treated as inactive.
 
@@ -270,6 +274,20 @@ Errors are thrown as `MiaMoreSDK.SDKError`:
 - `invalidResponse`
 - `httpError(status:body:)`
 
+`SDKError` is a `LocalizedError` (`localizedDescription` is readable), and `error.backendCode` gives the backend's
+error code without parsing the body:
+
+```swift
+do {
+  _ = try await MiaMoreSDK.claimWebPurchase(email: email)
+} catch let error as MiaMoreSDK.SDKError where error.backendCode == "invalid_email" {
+  showInvalidEmail()
+}
+```
+
+Purchases throw `MiaMorePurchaseError`: `productNotFound`, `failedVerification`, `unsupportedBillingPlanType`, and
+`unknownResult` when StoreKit returns a result this SDK version does not know (treat the purchase as not completed).
+
 ---
 
 ## Threads / Concurrency
@@ -322,3 +340,13 @@ If the app includes Adapty:
 try await MiaMoreAdaptyBridge.identify(customerUserId: appsFlyerCustomerUserId)
 #endif
 ```
+
+---
+
+## Releasing
+
+Apps pin the SDK by git tag, so each release must keep three places in sync:
+
+1. `MiaMoreSDK.version` in `Sources/miamore-swift-sdk/MiaMoreSDK.swift` — the version being released (e.g. `0.1.14`).
+2. The install snippet in [Installation](#installation) — the lowest version that has every API this README documents.
+3. The git tag `v<version>` on the release commit in `main`.

@@ -96,7 +96,7 @@ case .appStore:
 case .web:
   print("Web subscription", status.provider?.rawValue ?? "unknown")
   print(status.providerSubscriptionId ?? "")
-case .unknown, nil:
+case .android, .unknown, nil:
   break
 }
 

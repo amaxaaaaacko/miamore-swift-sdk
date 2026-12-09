@@ -18,25 +18,55 @@ public enum MiaMorePurchaseError: Error {
   /// The requested billing plan requires StoreKit commitment-plan symbols/runtime support.
   /// SDK v0.1.8+ enables those symbols in the package target; use Xcode 26.5 SDK or newer.
   case unsupportedBillingPlanType
+  /// StoreKit returned a purchase result this SDK version does not know. Treat the purchase as not completed.
+  case unknownResult
+}
+
+extension MiaMorePurchaseError: LocalizedError {
+  public var errorDescription: String? {
+    switch self {
+    case .productNotFound:
+      return "The App Store product was not found."
+    case .failedVerification:
+      return "StoreKit could not verify the transaction."
+    case .unsupportedBillingPlanType:
+      return "This billing plan is not supported by the StoreKit version the app was built with."
+    case .unknownResult:
+      return "StoreKit returned an unknown purchase result."
+    }
+  }
 }
 
 extension MiaMoreSDK {
+  /// Starts, once per process, the `Transaction.updates` listener and a pass over `Transaction.unfinished`.
+  ///
+  /// The unfinished pass retries transactions whose link failed earlier (see `linkThenFinish`). The listener is
+  /// started first so no update is missed while that pass runs; a transaction seen by both is linked twice,
+  /// which the backend already tolerates (`restore()` re-links every entitlement).
   static func startTransactionUpdatesListenerIfNeeded() {
     guard miaMoreTransactionUpdatesTask == nil else { return }
 
     miaMoreTransactionUpdatesTask = Task {
       for await update in Transaction.updates {
-        guard case .verified(let transaction) = update else { continue }
-
-        do {
-          try await link(originalTransactionId: String(transaction.originalID))
-        } catch {
-          // Best-effort: purchase() / restore() also link when they see the transaction,
-          // and subscriptionStatus can recover after the app calls link later.
-        }
-
-        await transaction.finish()
+        await linkThenFinishIfVerified(update)
       }
+    }
+
+    Task {
+      for await unfinished in Transaction.unfinished {
+        await linkThenFinishIfVerified(unfinished)
+      }
+    }
+  }
+
+  /// Unverified transactions are left untouched, as before.
+  private static func linkThenFinishIfVerified(_ result: VerificationResult<Transaction>) async {
+    guard case .verified(let transaction) = result else {
+      MiaMoreLog.log(.warn, "skipping a transaction StoreKit could not verify")
+      return
+    }
+    await linkThenFinish(originalTransactionId: String(transaction.originalID)) {
+      await transaction.finish()
     }
   }
 
@@ -81,13 +111,9 @@ extension MiaMoreSDK {
     switch result {
     case .success(let verification):
       let transaction = try checkVerified(verification)
-      await transaction.finish()
-
-      // Optional: auto-link (best-effort)
-      do {
-        try await link(originalTransactionId: String(transaction.originalID))
-      } catch {
-        // swallow: app can call link manually
+      // The purchase succeeded either way; a failed link is retried on the next launch.
+      await linkThenFinish(originalTransactionId: String(transaction.originalID)) {
+        await transaction.finish()
       }
 
       return .success(
@@ -103,7 +129,8 @@ extension MiaMoreSDK {
       return .userCancelled
 
     @unknown default:
-      return .pending
+      MiaMoreLog.log(.error, "StoreKit returned an unknown purchase result")
+      throw MiaMorePurchaseError.unknownResult
     }
   }
 
@@ -121,8 +148,12 @@ extension MiaMoreSDK {
           productId: t.productID
         ))
 
-        // best-effort link
-        do { try await link(originalTransactionId: String(t.originalID)) } catch { }
+        // Best-effort: the restored entitlement is returned even if linking it fails.
+        do {
+          try await link(originalTransactionId: String(t.originalID))
+        } catch {
+          MiaMoreLog.log(.warn, "link failed for restored transaction \(t.originalID) (\(MiaMoreLog.summary(of: error)))")
+        }
       }
     }
 
