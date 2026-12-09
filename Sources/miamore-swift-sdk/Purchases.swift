@@ -18,6 +18,23 @@ public enum MiaMorePurchaseError: Error {
   /// The requested billing plan requires StoreKit commitment-plan symbols/runtime support.
   /// SDK v0.1.8+ enables those symbols in the package target; use Xcode 26.5 SDK or newer.
   case unsupportedBillingPlanType
+  /// StoreKit returned a purchase result this SDK version does not know. Treat the purchase as not completed.
+  case unknownResult
+}
+
+extension MiaMorePurchaseError: LocalizedError {
+  public var errorDescription: String? {
+    switch self {
+    case .productNotFound:
+      return "The App Store product was not found."
+    case .failedVerification:
+      return "StoreKit could not verify the transaction."
+    case .unsupportedBillingPlanType:
+      return "This billing plan is not supported by the StoreKit version the app was built with."
+    case .unknownResult:
+      return "StoreKit returned an unknown purchase result."
+    }
+  }
 }
 
 extension MiaMoreSDK {
@@ -44,7 +61,10 @@ extension MiaMoreSDK {
 
   /// Unverified transactions are left untouched, as before.
   private static func linkThenFinishIfVerified(_ result: VerificationResult<Transaction>) async {
-    guard case .verified(let transaction) = result else { return }
+    guard case .verified(let transaction) = result else {
+      MiaMoreLog.log(.warn, "skipping a transaction StoreKit could not verify")
+      return
+    }
     await linkThenFinish(originalTransactionId: String(transaction.originalID)) {
       await transaction.finish()
     }
@@ -109,7 +129,8 @@ extension MiaMoreSDK {
       return .userCancelled
 
     @unknown default:
-      return .pending
+      MiaMoreLog.log(.error, "StoreKit returned an unknown purchase result")
+      throw MiaMorePurchaseError.unknownResult
     }
   }
 
@@ -127,8 +148,12 @@ extension MiaMoreSDK {
           productId: t.productID
         ))
 
-        // best-effort link
-        do { try await link(originalTransactionId: String(t.originalID)) } catch { }
+        // Best-effort: the restored entitlement is returned even if linking it fails.
+        do {
+          try await link(originalTransactionId: String(t.originalID))
+        } catch {
+          MiaMoreLog.log(.warn, "link failed for restored transaction \(t.originalID) (\(MiaMoreLog.summary(of: error)))")
+        }
       }
     }
 

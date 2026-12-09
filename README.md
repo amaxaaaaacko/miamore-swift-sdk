@@ -86,8 +86,9 @@ Currently inferred server-side.
 If you need explicit env switching in the SDK, we will add an optional `environment` parameter.
 
 ### Log level
-Not implemented yet.
-If needed, we can add `logLevel` and surface it to the underlying networking layer.
+`logLevel` (default `.info`) filters what the SDK writes to the unified log (Console.app / Xcode, subsystem `com.miamore.sdk`).
+Failures the SDK recovers from on its own, such as a `link` that will be retried or a failed `appOpen`, are logged as `warn`; use `.none` to silence the SDK.
+Log messages never include customer ids, emails or response bodies.
 
 ---
 
@@ -272,6 +273,20 @@ Errors are thrown as `MiaMoreSDK.SDKError`:
 - `invalidBaseURL`
 - `invalidResponse`
 - `httpError(status:body:)`
+
+`SDKError` is a `LocalizedError` (`localizedDescription` is readable), and `error.backendCode` gives the backend's
+error code without parsing the body:
+
+```swift
+do {
+  _ = try await MiaMoreSDK.claimWebPurchase(email: email)
+} catch let error as MiaMoreSDK.SDKError where error.backendCode == "invalid_email" {
+  showInvalidEmail()
+}
+```
+
+Purchases throw `MiaMorePurchaseError`: `productNotFound`, `failedVerification`, `unsupportedBillingPlanType`, and
+`unknownResult` when StoreKit returns a result this SDK version does not know (treat the purchase as not completed).
 
 ---
 
