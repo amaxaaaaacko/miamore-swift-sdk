@@ -23,12 +23,12 @@ Internal Swift/iOS SDK. It fetches **paywalls + products**, supports **purchases
 **Xcode:**
 - *File → Add Packages…*
 - URL: `https://github.com/amaxaaaaacko/miamore-swift-sdk`
-- Version: `from 0.1.13`
+- Version: `from 0.1.15`
 
 **Package.swift:**
 
 ```swift
-.package(url: "https://github.com/amaxaaaaacko/miamore-swift-sdk", from: "0.1.13"),
+.package(url: "https://github.com/amaxaaaaacko/miamore-swift-sdk", from: "0.1.15"),
 ```
 
 **Module / target name**
@@ -261,6 +261,53 @@ The SDK intentionally does not depend on Firebase. The host app owns Firebase se
 - `setIntegrationIdentifier(appsflyerId:)`
 - `setIntegrationIdentifier(firebaseAppInstanceId:)`
 - `updateAttribution(appsflyerId:firebaseAppInstanceId:payload:)`
+
+---
+
+## Push notifications
+
+MiaMore campaigns can send pushes to your users. The app owns the notification permission prompt and
+`UNUserNotificationCenter`; the SDK only tells the backend where to send pushes and which ones were opened.
+
+The app also needs the **Push Notifications** capability, and the APNs key (`.p8`) set on the app's iOS
+platform in the MiaMore admin.
+
+### Send the device token
+
+Call it on every launch, right after iOS hands over the token:
+
+```swift
+func application(_ application: UIApplication,
+                 didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+  Task { try? await MiaMoreSDK.setPushToken(deviceToken) }
+}
+```
+
+The SDK tells the backend whether the token is a sandbox one (Xcode builds) or a production one
+(TestFlight / App Store), reading the build's provisioning profile; pass `environment:` to override.
+When the user has turned notifications off, send `enabled: false` so the device gets no pushes:
+
+```swift
+let settings = await UNUserNotificationCenter.current().notificationSettings()
+try await MiaMoreSDK.setPushToken(deviceToken, enabled: settings.authorizationStatus == .authorized)
+```
+
+### Report opened pushes
+
+```swift
+func userNotificationCenter(_ center: UNUserNotificationCenter,
+                            didReceive response: UNNotificationResponse) async {
+  let userInfo = response.notification.request.content.userInfo
+  _ = try? await MiaMoreSDK.trackPushOpened(userInfo: userInfo)
+  // Optional: MiaMore pushes may carry a "deeplink" string in userInfo.
+}
+```
+
+Pushes from other senders are ignored (the method returns `false`).
+
+- `setPushToken(_ deviceToken: Data, enabled:environment:)`
+- `setPushToken(_ token: String, enabled:environment:)`
+- `trackPushOpened(userInfo:)` / `trackPushOpened(messageId:)`
 
 ---
 
