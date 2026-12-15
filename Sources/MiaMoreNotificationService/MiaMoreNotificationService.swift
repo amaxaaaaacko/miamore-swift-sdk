@@ -18,62 +18,86 @@ import Foundation
 /// import MiaMoreNotificationService
 /// final class NotificationService: MiaMoreNotificationService {}
 /// ```
-open class MiaMoreNotificationService: UNNotificationServiceExtension, @unchecked Sendable {
+open class MiaMoreNotificationService: UNNotificationServiceExtension {
   /// Session for the download; tests swap it.
   open var session: URLSession { .shared }
   /// Seconds to wait for the picture; iOS gives the extension about 30 in all.
   open var downloadTimeout: TimeInterval { 25 }
 
-  private let lock = NSLock()
-  private var contentHandler: ((UNNotificationContent) -> Void)?
-  private var bestAttempt: UNNotificationContent?
-  private var task: URLSessionDownloadTask?
+  private var delivery: Delivery?
 
   open override func didReceive(
     _ request: UNNotificationRequest,
     withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
   ) {
-    lock.withLock {
-      self.contentHandler = contentHandler
-      self.bestAttempt = request.content
-    }
+    let delivery = Delivery(original: request.content, handler: contentHandler)
+    self.delivery = delivery
     guard let url = MiaMorePushImage.imageURL(in: request.content.userInfo) else {
-      finish(with: request.content)
+      delivery.finish(with: nil)
       return
     }
     var download = URLRequest(url: url)
     download.timeoutInterval = downloadTimeout
-    let task = session.downloadTask(with: download) { [weak self] file, response, error in
-      guard let self else { return }
+    let task = session.downloadTask(with: download) { file, response, error in
       guard error == nil,
             let file,
-            let attachment = MiaMorePushImage.attachment(file: file, response: response, url: url),
-            let content = request.content.mutableCopy() as? UNMutableNotificationContent
+            let attachment = MiaMorePushImage.attachment(file: file, response: response, url: url)
       else {
-        self.finish(with: request.content)
+        delivery.finish(with: nil)
         return
       }
-      content.attachments = [attachment]
-      self.finish(with: content)
+      delivery.finish(with: attachment)
     }
-    lock.withLock { self.task = task }
-    task.resume()
+    delivery.start(task)
   }
 
   /// iOS is about to stop the extension: show the push as it came.
   open override func serviceExtensionTimeWillExpire() {
-    let (task, content) = lock.withLock { (self.task, self.bestAttempt) }
-    task?.cancel()
-    if let content { finish(with: content) }
+    delivery?.cancel()
+  }
+}
+
+/// One push on its way to iOS: hands the content over exactly once, from
+/// whichever comes first (download done, failed, or time out).
+private final class Delivery: @unchecked Sendable {
+  private let lock = NSLock()
+  private let original: UNNotificationContent
+  private var handler: ((UNNotificationContent) -> Void)?
+  private var task: URLSessionDownloadTask?
+
+  init(original: UNNotificationContent, handler: @escaping (UNNotificationContent) -> Void) {
+    self.original = original
+    self.handler = handler
   }
 
-  /// Hands the content to iOS once; later calls do nothing.
-  private func finish(with content: UNNotificationContent) {
-    let handler = lock.withLock { () -> ((UNNotificationContent) -> Void)? in
-      defer { contentHandler = nil; task = nil }
-      return contentHandler
+  func start(_ task: URLSessionDownloadTask) {
+    let done = lock.withLock { () -> Bool in
+      guard handler != nil else { return true }
+      self.task = task
+      return false
     }
-    handler?(content)
+    if !done { task.resume() }
+  }
+
+  func cancel() {
+    let task = lock.withLock { self.task }
+    task?.cancel()
+    finish(with: nil)
+  }
+
+  /// With an attachment: the push plus its picture; nil: the push as it came.
+  func finish(with attachment: UNNotificationAttachment?) {
+    let handler = lock.withLock { () -> ((UNNotificationContent) -> Void)? in
+      defer { self.handler = nil; self.task = nil }
+      return self.handler
+    }
+    guard let handler else { return }
+    if let attachment, let content = original.mutableCopy() as? UNMutableNotificationContent {
+      content.attachments = [attachment]
+      handler(content)
+    } else {
+      handler(original)
+    }
   }
 }
 
