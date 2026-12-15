@@ -24,7 +24,7 @@ final class ImageStub: URLProtocol, @unchecked Sendable {
   override func stopLoading() {}
 }
 
-final class StubbedService: MiaMoreNotificationService, @unchecked Sendable {
+final class StubbedService: MiaMoreNotificationService {
   private let stubbed: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [ImageStub.self]
