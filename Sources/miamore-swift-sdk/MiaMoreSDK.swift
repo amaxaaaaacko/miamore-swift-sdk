@@ -14,7 +14,7 @@ private func loadOrCreateMiaMoreAppAccountToken() -> UUID {
 
 @MainActor
 public enum MiaMoreSDK {
-  public static let version = "0.1.14"
+  public static let version = "0.1.17"
 
   public struct Configuration: Sendable {
     public let baseURL: URL
