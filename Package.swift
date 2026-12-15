@@ -61,15 +61,25 @@ let package = Package(
             name: "miamore-swift-sdk",
             targets: ["miamore-swift-sdk"]
         ),
+        // For the app's Notification Service Extension: pictures in pushes.
+        .library(
+            name: "MiaMoreNotificationService",
+            targets: ["MiaMoreNotificationService"]
+        ),
     ],
     targets: [
         .target(
             name: "miamore-swift-sdk",
             swiftSettings: swiftSettings
         ),
+        .target(name: "MiaMoreNotificationService"),
         .testTarget(
             name: "miamore-swift-sdkTests",
             dependencies: ["miamore-swift-sdk"]
+        ),
+        .testTarget(
+            name: "MiaMoreNotificationServiceTests",
+            dependencies: ["MiaMoreNotificationService"]
         ),
     ]
 )

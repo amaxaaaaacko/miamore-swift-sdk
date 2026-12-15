@@ -23,12 +23,12 @@ Internal Swift/iOS SDK. It fetches **paywalls + products**, supports **purchases
 **Xcode:**
 - *File → Add Packages…*
 - URL: `https://github.com/amaxaaaaacko/miamore-swift-sdk`
-- Version: `from 0.1.15`
+- Version: `from 0.1.16`
 
 **Package.swift:**
 
 ```swift
-.package(url: "https://github.com/amaxaaaaacko/miamore-swift-sdk", from: "0.1.15"),
+.package(url: "https://github.com/amaxaaaaacko/miamore-swift-sdk", from: "0.1.16"),
 ```
 
 **Module / target name**
@@ -310,6 +310,30 @@ Pushes from other senders are ignored (the method returns `false`).
 - `trackPushOpened(userInfo:)` / `trackPushOpened(messageId:)`
 
 ---
+
+### Pictures in pushes (optional)
+
+A push can carry a picture (set in Tomasso). iOS shows it only through a
+Notification Service Extension in your app; without one, pushes still arrive,
+just without the picture.
+
+1. In Xcode: File → New → Target → **Notification Service Extension**.
+2. Add the `MiaMoreNotificationService` library of this package to that target
+   (not the main `miamore-swift-sdk` one).
+3. Replace the generated `NotificationService.swift` with:
+
+```swift
+import MiaMoreNotificationService
+
+final class NotificationService: MiaMoreNotificationService {}
+```
+
+That is all. The extension downloads `image_url` and attaches it. If the push has
+no picture, the link is dead or the download runs out of time, the push is shown
+as it came, so nothing is ever lost or delayed. Pictures must be https; JPG or
+PNG, ideally 2:1 and under 1 MB (the Android limit).
+
+Android needs no code: FCM shows the picture itself.
 
 ## Callbacks / Errors
 
