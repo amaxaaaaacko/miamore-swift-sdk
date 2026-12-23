@@ -33,32 +33,26 @@ struct MiaMoreRequest: Sendable {
   }
 }
 
+/// Carries out one HTTP request. The app goes through `URLSession`; tests answer it themselves.
+typealias MiaMoreTransport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
 /// Sends `MiaMoreRequest`s to the MiaMore backend: auth and JSON headers, timeout, status check, decoding.
 struct MiaMoreAPIClient: Sendable {
   static let timeout: TimeInterval = 30
+  static let urlSessionTransport: MiaMoreTransport = { try await URLSession.shared.data(for: $0) }
 
   private static let jsonContentType = "application/json"
   private static let firstFailureStatus = 300
 
   let baseURL: URL
   let apiKey: String
-  let session: URLSession
-
-  init(baseURL: URL, apiKey: String, session: URLSession = .shared) {
-    self.baseURL = baseURL
-    self.apiKey = apiKey
-    self.session = session
-  }
-
-  init(configuration: MiaMoreSDK.Configuration, session: URLSession = .shared) {
-    self.init(baseURL: configuration.baseURL, apiKey: configuration.apiKey, session: session)
-  }
+  let transport: MiaMoreTransport
 
   /// Sends the request and returns the body and status, whatever the status.
   ///
   /// Throws only when no HTTP response arrives (`URLError`, `SDKError.invalidResponse`) or the URL is invalid.
   func response(for request: MiaMoreRequest) async throws -> (data: Data, status: Int) {
-    let (data, response) = try await session.data(for: try urlRequest(for: request))
+    let (data, response) = try await transport(try urlRequest(for: request))
     guard let http = response as? HTTPURLResponse else { throw MiaMoreSDK.SDKError.invalidResponse }
     return (data, http.statusCode)
   }
@@ -98,23 +92,5 @@ struct MiaMoreAPIClient: Sendable {
       urlRequest.httpBody = body
     }
     return urlRequest
-  }
-}
-
-extension MiaMoreSDK {
-  /// The current configuration and a client for it, or `SDKError.notConfigured`.
-  static func configuredClient() throws -> (configuration: Configuration, client: MiaMoreAPIClient) {
-    guard let configuration = configuration else { throw SDKError.notConfigured }
-    return (configuration, MiaMoreAPIClient(configuration: configuration))
-  }
-}
-
-extension MiaMoreSDK.Configuration {
-  /// `bundleId` and `customerUserId`, which identify the caller in GET requests.
-  var identityQuery: [URLQueryItem] {
-    [
-      URLQueryItem(name: "bundleId", value: bundleId),
-      URLQueryItem(name: "customerUserId", value: customerUserId),
-    ]
   }
 }

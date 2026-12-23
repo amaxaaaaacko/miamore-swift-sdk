@@ -46,36 +46,16 @@ extension MiaMoreSubscriptionStatus {
 }
 
 extension MiaMoreSDK {
-  private static let notFoundStatus = 404
-  private static let notLinkedCode = "not_linked"
-
   /// Fetch subscription status from MiaMore backend.
   /// Requires that the user has been linked to Apple `original_transaction_id`.
   public static func getSubscriptionStatus() async throws -> MiaMoreSubscriptionStatus {
-    let (cfg, client) = try configuredClient()
-
-    let response = try await client.response(for: .get("/v1/sdk/subscriptionStatus", query: cfg.identityQuery))
-    if response.status == notFoundStatus, MiaMoreHTTP.backendErrorCode(in: response.data) == notLinkedCode {
-      return .notLinked(environment: cfg.environment)
-    }
-
-    try MiaMoreAPIClient.throwIfFailed(status: response.status, data: response.data)
-    return try MiaMoreAPIClient.decode(MiaMoreSubscriptionStatus.self, from: response.data)
+    try await requireCore().getSubscriptionStatus()
   }
 
   /// Link AppsFlyer `customerUserId` to Apple `original_transaction_id`.
   /// Call this once you know `originalTransactionId`.
   public static func link(originalTransactionId: String, environment: MiaMoreEnvironment? = nil) async throws {
-    let (cfg, client) = try configuredClient()
-
-    let body = MiaMoreLinkBody(
-      bundleId: cfg.bundleId,
-      customerUserId: cfg.customerUserId,
-      appAccountToken: cfg.appAccountToken.uuidString,
-      environment: environment ?? cfg.environment,
-      originalTransactionId: originalTransactionId
-    )
-    try await client.send(.post("/v1/sdk/link", json: body))
+    try await requireCore().link(originalTransactionId: originalTransactionId, environment: environment)
   }
 
   /// Restore a web purchase by the payer's email (lost deep link, reinstall, another device).
@@ -86,9 +66,43 @@ extension MiaMoreSDK {
   ///
   /// - Returns: whether any web purchase with this email was found, and the refreshed subscription status.
   public static func claimWebPurchase(email: String) async throws -> MiaMoreWebClaimResult {
-    let (cfg, client) = try configuredClient()
+    try await requireCore().claimWebPurchase(email: email)
+  }
+}
 
-    let body = MiaMoreWebClaimBody(bundleId: cfg.bundleId, customerUserId: cfg.customerUserId, email: email)
+extension MiaMoreCore {
+  private static let notFoundStatus = 404
+  private static let notLinkedCode = "not_linked"
+
+  func getSubscriptionStatus() async throws -> MiaMoreSubscriptionStatus {
+    let request = MiaMoreRequest.get("/v1/sdk/subscriptionStatus", query: configuration.identityQuery)
+    let response = try await client.response(for: request)
+    if response.status == Self.notFoundStatus,
+       MiaMoreHTTP.backendErrorCode(in: response.data) == Self.notLinkedCode {
+      return .notLinked(environment: configuration.environment)
+    }
+
+    try MiaMoreAPIClient.throwIfFailed(status: response.status, data: response.data)
+    return try MiaMoreAPIClient.decode(MiaMoreSubscriptionStatus.self, from: response.data)
+  }
+
+  func link(originalTransactionId: String, environment: MiaMoreEnvironment? = nil) async throws {
+    let body = MiaMoreLinkBody(
+      bundleId: configuration.bundleId,
+      customerUserId: configuration.customerUserId,
+      appAccountToken: configuration.appAccountToken.uuidString,
+      environment: environment ?? configuration.environment,
+      originalTransactionId: originalTransactionId
+    )
+    try await client.send(.post("/v1/sdk/link", json: body))
+  }
+
+  func claimWebPurchase(email: String) async throws -> MiaMoreWebClaimResult {
+    let body = MiaMoreWebClaimBody(
+      bundleId: configuration.bundleId,
+      customerUserId: configuration.customerUserId,
+      email: email
+    )
     let claim = try await client.send(.post("/v1/sdk/webClaim", json: body), decoding: MiaMoreWebClaimResponse.self)
 
     let status = try await getSubscriptionStatus()

@@ -1,17 +1,5 @@
 import Foundation
 
-private let miaMoreAppAccountTokenDefaultsKey = "com.miamore.sdk.appAccountToken"
-
-private func loadOrCreateMiaMoreAppAccountToken() -> UUID {
-  let defaults = UserDefaults.standard
-  if let raw = defaults.string(forKey: miaMoreAppAccountTokenDefaultsKey), let uuid = UUID(uuidString: raw) {
-    return uuid
-  }
-  let uuid = UUID()
-  defaults.set(uuid.uuidString, forKey: miaMoreAppAccountTokenDefaultsKey)
-  return uuid
-}
-
 @MainActor
 public enum MiaMoreSDK {
   public static let version = "0.1.17"
@@ -40,7 +28,7 @@ public enum MiaMoreSDK {
       self.bundleId = bundleId
       self.apiKey = apiKey
       self.customerUserId = customerUserId
-      self.appAccountToken = appAccountToken ?? loadOrCreateMiaMoreAppAccountToken()
+      self.appAccountToken = appAccountToken ?? MiaMoreStorage.standard.loadOrCreateAppAccountToken()
       self.environment = environment
       self.logLevel = logLevel
     }
@@ -53,7 +41,13 @@ public enum MiaMoreSDK {
     case httpError(status: Int, body: String?)
   }
 
-  private static var config: Configuration?
+  /// What the last `configure()` set up. Reading it is all the public network methods do on the main actor.
+  static var core: MiaMoreCore?
+
+  private static let appOpenTracker = MiaMoreAppOpenAutoTracker(currentCore: { core })
+  #if canImport(StoreKit)
+  private static let transactionListener = MiaMoreTransactionListener(currentCore: { await core })
+  #endif
 
   /// Configure SDK once at app launch.
   ///
@@ -74,29 +68,41 @@ public enum MiaMoreSDK {
     environment: MiaMoreEnvironment = .prod,
     logLevel: MiaMoreLogLevel = .info
   ) {
-    config = Configuration(
+    let configuration = Configuration(
       baseURL: baseURL,
       bundleId: bundleId,
       apiKey: apiKey,
       customerUserId: customerUserId,
-      appAccountToken: appAccountToken ?? loadOrCreateMiaMoreAppAccountToken(),
+      appAccountToken: appAccountToken,
       environment: environment,
       logLevel: logLevel
     )
+    start(MiaMoreCore(configuration: configuration))
+  }
+
+  /// Makes `core` the current one and starts the background work, which reads the current core each time it needs
+  /// one and so follows a later `configure()`.
+  static func start(_ core: MiaMoreCore) {
+    self.core = core
 
     // Auto-track basic activity for refund-saver heuristics.
-    MiaMoreAppOpenAutoTracker.shared.startIfNeeded()
+    appOpenTracker.startIfNeeded()
 
     // StoreKit recommends listening for Transaction.updates at app launch so
     // async/deferred successful purchases are not missed. This is safe to start
     // multiple times; the SDK keeps a single listener task per process.
     #if canImport(StoreKit)
-    startTransactionUpdatesListenerIfNeeded()
+    transactionListener.startIfNeeded()
     #endif
   }
 
   public static var configuration: Configuration? {
-    config
+    core?.configuration
+  }
+
+  static func requireCore() throws -> MiaMoreCore {
+    guard let core else { throw SDKError.notConfigured }
+    return core
   }
 
   public enum BillingPlanType: String, Codable, Sendable {
@@ -189,14 +195,6 @@ public enum MiaMoreSDK {
 
   /// Advanced: fetch paywall by id or experiment id.
   public static func getPaywall(placement: String?, paywallId: String?, experimentId: String?) async throws -> PaywallResponse {
-    let (cfg, client) = try configuredClient()
-
-    let selectors = [
-      URLQueryItem(name: "placement", value: placement),
-      URLQueryItem(name: "paywallId", value: paywallId),
-      URLQueryItem(name: "experimentId", value: experimentId),
-    ]
-    let query = (cfg.identityQuery + selectors).filter { !($0.value ?? "").isEmpty }
-    return try await client.send(.get("/v1/sdk/paywall", query: query), decoding: PaywallResponse.self)
+    try await requireCore().getPaywall(placement: placement, paywallId: paywallId, experimentId: experimentId)
   }
 }

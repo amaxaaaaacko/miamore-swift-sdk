@@ -20,11 +20,27 @@ extension MiaMoreSDK {
     firebaseAppInstanceId: String? = nil,
     payload: MiaMoreAttributionPayload?
   ) async throws {
-    let (cfg, client) = try configuredClient()
+    let core = try requireCore()
+    let request = try core.attributionRequest(
+      appsflyerId: appsflyerId,
+      firebaseAppInstanceId: firebaseAppInstanceId,
+      payload: payload
+    )
+    try await core.client.send(request)
+  }
+}
 
+extension MiaMoreCore {
+  /// Synchronous on purpose: the payload may hold mutable objects such as `NSMutableDictionary`, so it is turned
+  /// into JSON before the caller gets a chance to change them. Doing it off the main actor could crash the app.
+  func attributionRequest(
+    appsflyerId: String? = nil,
+    firebaseAppInstanceId: String? = nil,
+    payload: MiaMoreAttributionPayload?
+  ) throws -> MiaMoreRequest {
     var body: [String: Any] = [
-      "bundleId": cfg.bundleId,
-      "customerUserId": cfg.customerUserId,
+      "bundleId": configuration.bundleId,
+      "customerUserId": configuration.customerUserId,
     ]
     if let appsflyerId {
       body["appsflyerId"] = appsflyerId
@@ -37,6 +53,6 @@ extension MiaMoreSDK {
     }
 
     // The payload is free-form AppsFlyer data, so this body is built as a JSON object rather than `Codable`.
-    try await client.send(.post("/v1/sdk/attribution", jsonObject: body))
+    return try .post("/v1/sdk/attribution", jsonObject: body)
   }
 }
