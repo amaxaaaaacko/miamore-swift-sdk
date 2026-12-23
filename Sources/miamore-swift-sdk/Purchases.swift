@@ -3,9 +3,6 @@ import Foundation
 #if canImport(StoreKit)
 import StoreKit
 
-@MainActor
-private var miaMoreTransactionUpdatesTask: Task<Void, Never>?
-
 public enum MiaMorePurchaseOutcome: Sendable {
   case success(transactionId: String, originalTransactionId: String, productId: String)
   case pending
@@ -37,39 +34,49 @@ extension MiaMorePurchaseError: LocalizedError {
   }
 }
 
-extension MiaMoreSDK {
+/// Links the transactions StoreKit delivers outside `purchase()`: renewals, Ask to Buy, purchases on other devices.
+///
+/// Only the "already started" flag lives on the main actor; the transactions are handled off it.
+@MainActor
+final class MiaMoreTransactionListener {
+  private let currentCore: @Sendable () async -> MiaMoreCore?
+  private var updatesTask: Task<Void, Never>?
+
+  init(currentCore: @escaping @Sendable () async -> MiaMoreCore?) {
+    self.currentCore = currentCore
+  }
+
   /// Starts, once per process, the `Transaction.updates` listener and a pass over `Transaction.unfinished`.
   ///
-  /// The unfinished pass retries transactions whose link failed earlier (see `linkThenFinish`). The listener is
-  /// started first so no update is missed while that pass runs; a transaction seen by both is linked twice,
-  /// which the backend already tolerates (`restore()` re-links every entitlement).
-  static func startTransactionUpdatesListenerIfNeeded() {
-    guard miaMoreTransactionUpdatesTask == nil else { return }
+  /// The unfinished pass retries transactions whose link failed earlier (see `linkThenFinish`). Both run
+  /// at the same time, in no particular order; a transaction seen by both is linked twice, which the backend
+  /// already tolerates (`restore()` re-links every entitlement).
+  func startIfNeeded() {
+    guard updatesTask == nil else { return }
 
-    miaMoreTransactionUpdatesTask = Task {
-      for await update in Transaction.updates {
-        await linkThenFinishIfVerified(update)
+    updatesTask = Task { [currentCore] in await Self.linkAll(in: Transaction.updates, currentCore: currentCore) }
+    Task { [currentCore] in await Self.linkAll(in: Transaction.unfinished, currentCore: currentCore) }
+  }
+
+  nonisolated private static func linkAll(
+    in transactions: Transaction.Transactions,
+    currentCore: @Sendable () async -> MiaMoreCore?
+  ) async {
+    for await result in transactions {
+      guard let core = await currentCore() else { continue }
+      // Unverified transactions are left untouched.
+      guard case .verified(let transaction) = result else {
+        core.log.log(.warn, "skipping a transaction StoreKit could not verify")
+        continue
       }
-    }
-
-    Task {
-      for await unfinished in Transaction.unfinished {
-        await linkThenFinishIfVerified(unfinished)
+      await core.linkThenFinish(originalTransactionId: String(transaction.originalID)) {
+        await transaction.finish()
       }
     }
   }
+}
 
-  /// Unverified transactions are left untouched, as before.
-  private static func linkThenFinishIfVerified(_ result: VerificationResult<Transaction>) async {
-    guard case .verified(let transaction) = result else {
-      MiaMoreLog.log(.warn, "skipping a transaction StoreKit could not verify")
-      return
-    }
-    await linkThenFinish(originalTransactionId: String(transaction.originalID)) {
-      await transaction.finish()
-    }
-  }
-
+extension MiaMoreSDK {
   /// Purchase using StoreKit 2.
   /// - Returns: a simplified outcome (success / pending / cancelled)
   public static func purchase(productId: String) async throws -> MiaMorePurchaseOutcome {
@@ -84,16 +91,16 @@ extension MiaMoreSDK {
     let products = try await Product.products(for: [productId])
     guard let product = products.first else { throw MiaMorePurchaseError.productNotFound }
 
-    guard let cfg = configuration else { throw SDKError.notConfigured }
+    let accountToken = try requireCore().configuration.appAccountToken
 
     let result: Product.PurchaseResult
     switch billingPlanType ?? .upFront {
     case .upFront:
-      result = try await product.purchase(options: [.appAccountToken(cfg.appAccountToken)])
+      result = try await product.purchase(options: [.appAccountToken(accountToken)])
     case .monthlyCommitment:
       #if MIAMORE_ENABLE_STOREKIT_COMMITMENT_PLANS
       if #available(iOS 26.4, macOS 26.4, tvOS 26.4, visionOS 26.4, *) {
-        result = try await product.purchase(options: [.appAccountToken(cfg.appAccountToken), .billingPlanType(.monthly)])
+        result = try await product.purchase(options: [.appAccountToken(accountToken), .billingPlanType(.monthly)])
       } else {
         throw MiaMorePurchaseError.unsupportedBillingPlanType
       }
@@ -104,15 +111,20 @@ extension MiaMoreSDK {
       throw MiaMorePurchaseError.unsupportedBillingPlanType
     }
 
-    return try await handlePurchaseResult(result)
+    // Read the core again: `configure()` may have set the final customer id while the payment sheet was open, and
+    // `getSubscriptionStatus()` will ask about that customer.
+    return try await handlePurchaseResult(result, core: try requireCore())
   }
 
-  private static func handlePurchaseResult(_ result: Product.PurchaseResult) async throws -> MiaMorePurchaseOutcome {
+  private static func handlePurchaseResult(
+    _ result: Product.PurchaseResult,
+    core: MiaMoreCore
+  ) async throws -> MiaMorePurchaseOutcome {
     switch result {
     case .success(let verification):
       let transaction = try checkVerified(verification)
       // The purchase succeeded either way; a failed link is retried on the next launch.
-      await linkThenFinish(originalTransactionId: String(transaction.originalID)) {
+      await core.linkThenFinish(originalTransactionId: String(transaction.originalID)) {
         await transaction.finish()
       }
 
@@ -129,7 +141,7 @@ extension MiaMoreSDK {
       return .userCancelled
 
     @unknown default:
-      MiaMoreLog.log(.error, "StoreKit returned an unknown purchase result")
+      core.log.log(.error, "StoreKit returned an unknown purchase result")
       throw MiaMorePurchaseError.unknownResult
     }
   }
@@ -152,7 +164,8 @@ extension MiaMoreSDK {
         do {
           try await link(originalTransactionId: String(t.originalID))
         } catch {
-          MiaMoreLog.log(.warn, "link failed for restored transaction \(t.originalID) (\(MiaMoreLog.summary(of: error)))")
+          let log = core?.log ?? MiaMoreLog()
+          log.log(.warn, "link failed for restored transaction \(t.originalID) (\(MiaMoreLog.summary(of: error)))")
         }
       }
     }

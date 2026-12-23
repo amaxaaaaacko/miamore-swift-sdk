@@ -21,10 +21,9 @@ import Testing
     #expect(url.absoluteString == "https://api.test/prefix/v1/sdk/link?a=1")
   }
 
-  /// Current behavior: an empty query still leaves a trailing `?` (every POST endpoint passes `query: []`).
-  @Test func emptyQueryLeavesTrailingQuestionMark() throws {
+  @Test func emptyQueryAddsNoQuestionMark() throws {
     let url = try MiaMoreHTTP.buildURL(baseURL: URL(string: "https://api.test")!, path: "/v1/sdk/link", query: [])
-    #expect(url.absoluteString == "https://api.test/v1/sdk/link?")
+    #expect(url.absoluteString == "https://api.test/v1/sdk/link")
   }
 
   @Test func percentEncodesQueryValues() throws {

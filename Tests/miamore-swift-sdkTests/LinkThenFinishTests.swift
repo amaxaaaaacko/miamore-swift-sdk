@@ -5,16 +5,31 @@ import Testing
 extension BackendRequestTests {
   /// A purchase must be linked before StoreKit is told it is finished: a finished transaction is never
   /// delivered again, so a failed link would be lost for good.
-  @MainActor @Suite struct LinkThenFinish {
+  @Suite struct LinkThenFinish {
     private static let linkPath = "/v1/sdk/link"
     private static let transactionId = "2000000123"
 
+    private struct Outcome {
+      let returned: Bool
+      /// What the backend had received by the time `finish` was called; `nil` when it never was.
+      let requestsBeforeFinish: [RecordedRequest]?
+
+      var finished: Bool { requestsBeforeFinish != nil }
+    }
+
+    private actor FinishCall {
+      private(set) var requests: [RecordedRequest]?
+      func record(_ requests: [RecordedRequest]) { self.requests = requests }
+    }
+
     /// Runs `linkThenFinish` against a canned `link` answer and reports whether `finish` was called.
-    private static func run(linkStatus: Int) async -> (finished: Bool, returned: Bool) {
-      StubbedSDK.configure(responses: [linkPath: (linkStatus, "{}")])
-      var finished = false
-      let returned = await MiaMoreSDK.linkThenFinish(originalTransactionId: transactionId) { finished = true }
-      return (finished, returned)
+    private static func run(linkStatus: Int) async -> Outcome {
+      let backend = StubBackend([linkPath: (linkStatus, "{}")])
+      let call = FinishCall()
+      let returned = await backend.core().linkThenFinish(originalTransactionId: transactionId) {
+        await call.record(backend.requests)
+      }
+      return Outcome(returned: returned, requestsBeforeFinish: await call.requests)
     }
 
     @Test func linksTheTransactionThenFinishesIt() async throws {
@@ -22,13 +37,13 @@ extension BackendRequestTests {
 
       #expect(outcome.finished)
       #expect(outcome.returned)
-      let request = try #require(StubURLProtocol.requestsExceptAppOpen.first)
+      let request = try #require(outcome.requestsBeforeFinish?.first)
       #expect(request.path == Self.linkPath)
       #expect(request.body["originalTransactionId"] as? String == Self.transactionId)
     }
 
     @Test func offlineLeavesTheTransactionUnfinishedForRetry() async {
-      let outcome = await Self.run(linkStatus: StubURLProtocol.offlineStatus)
+      let outcome = await Self.run(linkStatus: StubBackend.offlineStatus)
 
       #expect(!outcome.finished)
       #expect(!outcome.returned)

@@ -1,6 +1,6 @@
 import Foundation
 
-extension MiaMoreSDK {
+extension MiaMoreCore {
   private static let retryableHTTPStatuses: Set<Int> = [408, 429]
   private static let firstServerErrorStatus = 500
 
@@ -14,18 +14,18 @@ extension MiaMoreSDK {
   ///
   /// - Returns: whether `finish` was called.
   @discardableResult
-  static func linkThenFinish(originalTransactionId: String, finish: () async -> Void) async -> Bool {
+  func linkThenFinish(originalTransactionId: String, finish: @Sendable () async -> Void) async -> Bool {
     do {
       try await link(originalTransactionId: originalTransactionId)
-    } catch let error where isRetryableLinkFailure(error) {
-      MiaMoreLog.log(
+    } catch let error where Self.isRetryableLinkFailure(error) {
+      log.log(
         .warn,
         "link failed for transaction \(originalTransactionId) (\(MiaMoreLog.summary(of: error))); left unfinished, will retry on next configure()"
       )
       return false
     } catch {
       // Not retryable: finishing is safer than replaying the transaction forever.
-      MiaMoreLog.log(
+      log.log(
         .error,
         "link failed for transaction \(originalTransactionId) (\(MiaMoreLog.summary(of: error))); not retryable, finishing it anyway"
       )
@@ -38,7 +38,7 @@ extension MiaMoreSDK {
     switch error {
     case is URLError:
       return true
-    case SDKError.httpError(let status, _):
+    case MiaMoreSDK.SDKError.httpError(let status, _):
       return status >= firstServerErrorStatus || retryableHTTPStatuses.contains(status)
     default:
       return false

@@ -364,7 +364,8 @@ Purchases throw `MiaMorePurchaseError`: `productNotFound`, `failedVerification`,
 ## Threads / Concurrency
 
 `MiaMoreSDK` is `@MainActor` (configuration is UI-safe).
-Network calls are `async` and safe to call from any context.
+Network calls are `async` and safe to call from any context: building requests, waiting for the backend and decoding
+responses happen off the main thread, as does linking the transactions StoreKit delivers in the background.
 
 ---
 

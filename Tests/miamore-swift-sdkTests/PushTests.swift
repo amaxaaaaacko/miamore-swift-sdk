@@ -31,67 +31,78 @@ import Testing
 }
 
 extension BackendRequestTests {
-  @MainActor @Suite struct Push {
+  @Suite struct Push {
     private static let tokenPath = "/v1/sdk/pushToken"
     private static let openedPath = "/v1/sdk/pushOpened"
-    private static let messageId = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f"
 
-    init() {
-      StubbedSDK.configure(responses: [Self.tokenPath: (200, #"{"ok":true}"#), Self.openedPath: (200, #"{"ok":true}"#)])
-    }
+    @Test func tokenGoesWithIdentityAndDevice() async throws {
+      let backend = StubBackend([Self.tokenPath: (200, #"{"ok":true}"#)])
 
-    private static func sent(_ path: String) throws -> RecordedRequest {
-      try #require(StubURLProtocol.requestsExceptAppOpen.first { $0.path == path })
-    }
+      try await backend.core().setPushToken("00ab10ff", enabled: true, environment: .sandbox, deviceId: "idfv")
 
-    @Test func deviceTokenGoesAsHexWithIdentity() async throws {
-      try await MiaMoreSDK.setPushToken(Data([0x00, 0xAB, 0x10, 0xFF]), environment: .sandbox)
-
-      let request = try Self.sent(Self.tokenPath)
+      let request = try #require(backend.requests.first)
+      #expect(request.path == Self.tokenPath)
       #expect(request.method == "POST")
-      #expect(request.headers["Authorization"] == "Bearer \(StubbedSDK.apiKey)")
-      #expect(request.body["bundleId"] as? String == StubbedSDK.bundleId)
-      #expect(request.body["customerUserId"] as? String == StubbedSDK.customerUserId)
+      #expect(request.headers["Authorization"] == "Bearer \(StubBackend.apiKey)")
+      #expect(request.body["bundleId"] as? String == StubBackend.bundleId)
+      #expect(request.body["customerUserId"] as? String == StubBackend.customerUserId)
       #expect(request.body["token"] as? String == "00ab10ff")
       #expect(request.body["platform"] as? String == "ios")
       #expect(request.body["provider"] as? String == "apns")
       #expect(request.body["environment"] as? String == "sandbox")
       #expect(request.body["enabled"] as? Bool == true)
+      #expect(request.body["locale"] as? String == Locale.current.identifier)
+      #expect(request.body["deviceId"] as? String == "idfv")
     }
 
-    @Test func disabledTokenSaysSo() async throws {
-      try await MiaMoreSDK.setPushToken("abcdef0123456789", enabled: false, environment: .production)
+    @Test func disabledTokenSaysSoAndAMissingDeviceIdIsLeftOut() async throws {
+      let backend = StubBackend([Self.tokenPath: (200, #"{"ok":true}"#)])
 
-      let request = try Self.sent(Self.tokenPath)
+      try await backend.core().setPushToken("abcd", enabled: false, environment: .production, deviceId: nil)
+
+      let request = try #require(backend.requests.first)
       #expect(request.body["enabled"] as? Bool == false)
       #expect(request.body["environment"] as? String == "production")
+      #expect(!request.body.keys.contains("deviceId"))
     }
 
-    @Test func openedPushSendsTheMessageId() async throws {
-      let recorded = try await MiaMoreSDK.trackPushOpened(userInfo: [
-        "aps": ["alert": ["title": "Hi"]], MiaMoreSDK.pushMessageIdKey: Self.messageId,
-      ])
-
-      #expect(recorded)
-      let request = try Self.sent(Self.openedPath)
-      #expect(request.body["bundleId"] as? String == StubbedSDK.bundleId)
-      #expect(request.body["messageId"] as? String == Self.messageId)
-    }
-
-    @Test func foreignPushIsIgnored() async throws {
-      let recorded = try await MiaMoreSDK.trackPushOpened(userInfo: ["aps": ["alert": "Other SDK"]])
-
-      #expect(!recorded)
-      #expect(StubURLProtocol.requestsExceptAppOpen.isEmpty)
-    }
-
-    @Test func backendRejectionIsThrown() async throws {
-      StubbedSDK.configure(responses: [Self.openedPath: (404, #"{"error":"unknown_message"}"#)])
+    @Test func backendRejectionIsLoggedAndThrown() async throws {
+      let backend = StubBackend([Self.openedPath: (404, #"{"error":"unknown_message"}"#)])
 
       let error = await #expect(throws: MiaMoreSDK.SDKError.self) {
-        try await MiaMoreSDK.trackPushOpened(messageId: Self.messageId)
+        try await backend.core().trackPushOpened(messageId: "m")
       }
       #expect(error?.backendCode == "unknown_message")
+      #expect(backend.logs.map(\.level) == [.warn])
     }
+  }
+}
+
+extension FacadeTests {
+  private static let messageId = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f"
+
+  @Test func openedPushSendsTheMessageId() async throws {
+    let backend = StubBackend(["/v1/sdk/pushOpened": (200, #"{"ok":true}"#)])
+    MiaMoreSDK.core = backend.core()
+    defer { MiaMoreSDK.core = nil }
+
+    let recorded = try await MiaMoreSDK.trackPushOpened(userInfo: [
+      "aps": ["alert": ["title": "Hi"]], MiaMoreSDK.pushMessageIdKey: Self.messageId,
+    ])
+
+    #expect(recorded)
+    let request = try #require(backend.requests.first)
+    #expect(request.body as? [String: String] == ["bundleId": StubBackend.bundleId, "messageId": Self.messageId])
+  }
+
+  @Test func foreignPushIsIgnored() async throws {
+    let backend = StubBackend()
+    MiaMoreSDK.core = backend.core()
+    defer { MiaMoreSDK.core = nil }
+
+    let recorded = try await MiaMoreSDK.trackPushOpened(userInfo: ["aps": ["alert": "Other SDK"]])
+
+    #expect(!recorded)
+    #expect(backend.requests.isEmpty)
   }
 }
