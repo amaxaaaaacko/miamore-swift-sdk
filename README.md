@@ -23,12 +23,12 @@ Internal Swift/iOS SDK. It fetches **paywalls + products**, supports **purchases
 **Xcode:**
 - *File → Add Packages…*
 - URL: `https://github.com/amaxaaaaacko/miamore-swift-sdk`
-- Version: `from 0.1.17`
+- Version: `from 0.1.18`
 
 **Package.swift:**
 
 ```swift
-.package(url: "https://github.com/amaxaaaaacko/miamore-swift-sdk", from: "0.1.17"),
+.package(url: "https://github.com/amaxaaaaacko/miamore-swift-sdk", from: "0.1.18"),
 ```
 
 **Module / target name**
@@ -168,6 +168,35 @@ Starting with SDK `v0.1.8`, the package manifest enables `MIAMORE_ENABLE_STOREKI
 Because the StoreKit billing-plan symbol requires Xcode 26.5 SDK or newer, older Apple SDKs keep compiling the package without the commitment purchase path; in that case requesting `.monthlyCommitment` still throws `MiaMorePurchaseError.unsupportedBillingPlanType`. Existing apps pinned to older SDK tags are not affected by this release.
 
 Normal `.upFront` purchases keep the existing StoreKit purchase behavior.
+
+---
+
+## Funnels
+
+Onboarding and paywalls made in the Grandioso Mafioso admin. Screens, texts, App Store products and
+A/B tests change there without an app release. Call `configure()` first, then show the view:
+
+```swift
+MiaMoreFunnelView(
+  url: URL(string: "<address from the funnel's «Подключение» tab>")!,
+  code: "<funnel code>",
+  onClose: { result in close(result.purchased) }
+) {
+  YourPaywallView()
+}
+```
+
+From UIKit, wrap it in `UIHostingController(rootView:)`.
+
+- The last closure is the app's own paywall. It is shown when the page or any App Store price did not
+  load within `timeout` (8 seconds by default), so the user never sees wrong prices or an empty screen.
+  `onUnavailable` tells why.
+- `result.purchased` says whether anything was bought or restored. Do not judge by `result.reason`:
+  closing an extra offer after a purchase is `dismissed`.
+- Purchases go through `MiaMoreSDK.purchase`, so they are linked and finished as usual.
+- `onEvent` gets every step for the app's own analytics. The funnel already sends the Mixpanel events
+  set in the admin, under the configured `customerUserId`.
+- `requestPush` asks for push permission when a funnel screen offers it.
 
 ---
 
