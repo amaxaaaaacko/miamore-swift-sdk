@@ -20,42 +20,39 @@ extension MiaMoreSDK {
     firebaseAppInstanceId: String? = nil,
     payload: MiaMoreAttributionPayload?
   ) async throws {
-    guard let cfg = configuration else { throw SDKError.notConfigured }
+    let core = try requireCore()
+    let request = try core.attributionRequest(
+      appsflyerId: appsflyerId,
+      firebaseAppInstanceId: firebaseAppInstanceId,
+      payload: payload
+    )
+    try await core.client.send(request)
+  }
+}
 
-    let url = try MiaMoreHTTP.buildURL(baseURL: cfg.baseURL, path: "/v1/sdk/attribution", query: [])
-
-    var req = URLRequest(url: url)
-    req.httpMethod = "POST"
-    req.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.setValue("application/json", forHTTPHeaderField: "Accept")
-
+extension MiaMoreCore {
+  /// Synchronous on purpose: the payload may hold mutable objects such as `NSMutableDictionary`, so it is turned
+  /// into JSON before the caller gets a chance to change them. Doing it off the main actor could crash the app.
+  func attributionRequest(
+    appsflyerId: String? = nil,
+    firebaseAppInstanceId: String? = nil,
+    payload: MiaMoreAttributionPayload?
+  ) throws -> MiaMoreRequest {
     var body: [String: Any] = [
-      "bundleId": cfg.bundleId,
-      "customerUserId": cfg.customerUserId,
+      "bundleId": configuration.bundleId,
+      "customerUserId": configuration.customerUserId,
     ]
-
     if let appsflyerId {
       body["appsflyerId"] = appsflyerId
     }
-
     if let firebaseAppInstanceId {
       body["firebaseAppInstanceId"] = firebaseAppInstanceId
     }
-
     if let payload {
-      let d = try payload.toJSONData()
-      body["payload"] = try JSONSerialization.jsonObject(with: d, options: [])
+      body["payload"] = payload.raw
     }
 
-    req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
-
-    let (data, resp) = try await URLSession.shared.data(for: req)
-    guard let http = resp as? HTTPURLResponse else { throw SDKError.invalidResponse }
-
-    if http.statusCode >= 300 {
-      let bodyStr = String(data: data, encoding: .utf8)
-      throw SDKError.httpError(status: http.statusCode, body: bodyStr)
-    }
+    // The payload is free-form AppsFlyer data, so this body is built as a JSON object rather than `Codable`.
+    return try .post("/v1/sdk/attribution", jsonObject: body)
   }
 }

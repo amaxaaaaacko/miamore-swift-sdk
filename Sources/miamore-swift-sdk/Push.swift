@@ -68,33 +68,11 @@ extension MiaMoreSDK {
     enabled: Bool = true,
     environment: MiaMorePushEnvironment = .current
   ) async throws {
-    guard let cfg = configuration else { throw SDKError.notConfigured }
-
-    var body: [String: Any] = [
-      "bundleId": cfg.bundleId,
-      "customerUserId": cfg.customerUserId,
-      "token": token,
-      "platform": "ios",
-      "provider": "apns",
-      "environment": environment.rawValue,
-      "enabled": enabled,
-      "locale": Locale.current.identifier,
-    ]
-    if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
-      body["appVersion"] = version
-    }
+    var deviceId: String?
     #if canImport(UIKit) && !os(watchOS)
-    if let deviceId = UIDevice.current.identifierForVendor?.uuidString {
-      body["deviceId"] = deviceId
-    }
+    deviceId = UIDevice.current.identifierForVendor?.uuidString
     #endif
-
-    do {
-      try await postJSON(path: "/v1/sdk/pushToken", body: body, config: cfg)
-    } catch {
-      MiaMoreLog.log(.warn, "Push token not saved: \(MiaMoreLog.summary(of: error))")
-      throw error
-    }
+    try await requireCore().setPushToken(token, enabled: enabled, environment: environment, deviceId: deviceId)
   }
 
   /// Report that the user opened a MiaMore push, for the campaign's "opened" stats.
@@ -115,32 +93,60 @@ extension MiaMoreSDK {
 
   /// Report an opened MiaMore push by its `tomasso_message_id`.
   public static func trackPushOpened(messageId: String) async throws {
-    guard let cfg = configuration else { throw SDKError.notConfigured }
+    try await requireCore().trackPushOpened(messageId: messageId)
+  }
+}
+
+private struct MiaMorePushTokenBody: Encodable {
+  let bundleId: String
+  let customerUserId: String
+  let token: String
+  let platform = "ios"
+  let provider = "apns"
+  let environment: String
+  let enabled: Bool
+  let locale: String
+  let appVersion: String?
+  let deviceId: String?
+}
+
+private struct MiaMorePushOpenedBody: Encodable {
+  let bundleId: String
+  let messageId: String
+}
+
+extension MiaMoreCore {
+  func setPushToken(
+    _ token: String,
+    enabled: Bool,
+    environment: MiaMorePushEnvironment,
+    deviceId: String?
+  ) async throws {
+    let body = MiaMorePushTokenBody(
+      bundleId: configuration.bundleId,
+      customerUserId: configuration.customerUserId,
+      token: token,
+      environment: environment.rawValue,
+      enabled: enabled,
+      locale: Locale.current.identifier,
+      appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+      deviceId: deviceId
+    )
     do {
-      try await postJSON(
-        path: "/v1/sdk/pushOpened",
-        body: ["bundleId": cfg.bundleId, "messageId": messageId],
-        config: cfg
-      )
+      try await client.send(.post("/v1/sdk/pushToken", json: body))
     } catch {
-      MiaMoreLog.log(.warn, "Push open not recorded: \(MiaMoreLog.summary(of: error))")
+      log.log(.warn, "Push token not saved: \(MiaMoreLog.summary(of: error))")
       throw error
     }
   }
 
-  private static func postJSON(path: String, body: [String: Any], config cfg: Configuration) async throws {
-    let url = try MiaMoreHTTP.buildURL(baseURL: cfg.baseURL, path: path, query: [])
-    var req = URLRequest(url: url)
-    req.httpMethod = "POST"
-    req.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.setValue("application/json", forHTTPHeaderField: "Accept")
-    req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
-
-    let (data, resp) = try await URLSession.shared.data(for: req)
-    guard let http = resp as? HTTPURLResponse else { throw SDKError.invalidResponse }
-    if http.statusCode >= 300 {
-      throw SDKError.httpError(status: http.statusCode, body: String(data: data, encoding: .utf8))
+  func trackPushOpened(messageId: String) async throws {
+    let body = MiaMorePushOpenedBody(bundleId: configuration.bundleId, messageId: messageId)
+    do {
+      try await client.send(.post("/v1/sdk/pushOpened", json: body))
+    } catch {
+      log.log(.warn, "Push open not recorded: \(MiaMoreLog.summary(of: error))")
+      throw error
     }
   }
 }

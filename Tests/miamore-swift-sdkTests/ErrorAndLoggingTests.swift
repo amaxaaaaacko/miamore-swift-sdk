@@ -76,52 +76,42 @@ import Testing
 }
 
 extension BackendRequestTests {
-  @MainActor @Suite struct ErrorsFromTheBackend {
+  @Suite struct ErrorsFromTheBackend {
     @Test func invalidEmailClaimExposesTheBackendCode() async throws {
-      StubbedSDK.configure(responses: ["/v1/sdk/webClaim": (400, #"{"error":"invalid_email"}"#)])
+      let backend = StubBackend(["/v1/sdk/webClaim": (400, #"{"error":"invalid_email"}"#)])
 
       let error = await #expect(throws: MiaMoreSDK.SDKError.self) {
-        _ = try await MiaMoreSDK.claimWebPurchase(email: "not-an-email")
+        _ = try await backend.core().claimWebPurchase(email: "not-an-email")
       }
       #expect(error?.backendCode == "invalid_email")
     }
   }
 
   /// Failures the SDK recovers from on its own must still be visible in the logs.
-  @MainActor @Suite struct LoggedFailures {
+  @Suite struct LoggedFailures {
     private static let linkPath = "/v1/sdk/link"
 
-    /// Captures what the SDK logs while `body` runs.
-    private static func logs(during body: () async -> Void) async -> [(MiaMoreLogLevel, String)] {
-      var captured: [(MiaMoreLogLevel, String)] = []
-      MiaMoreLog.sink = { level, message in captured.append((level, message)) }
-      defer { MiaMoreLog.sink = nil }
-      await body()
-      return captured
-    }
-
-    private static func linkLogs(status: Int) async -> [(MiaMoreLogLevel, String)] {
-      StubbedSDK.configure(responses: [linkPath: (status, "{}")])
-      return await logs {
-        await MiaMoreSDK.linkThenFinish(originalTransactionId: "2000000123") {}
-      }.filter { $0.1.contains("2000000123") }
+    private static func linkLogs(status: Int) async -> [StubBackend.LogEntry] {
+      let backend = StubBackend([linkPath: (status, "{}")])
+      await backend.core().linkThenFinish(originalTransactionId: "2000000123") {}
+      return backend.logs
     }
 
     @Test func retryableLinkFailureIsAWarning() async throws {
       let entry = try #require(await Self.linkLogs(status: 503).first)
-      #expect(entry.0 == .warn)
-      #expect(entry.1.contains("503"))
+      #expect(entry.level == .warn)
+      #expect(entry.message.contains("503"))
     }
 
     @Test func permanentLinkFailureIsAnError() async throws {
       let entry = try #require(await Self.linkLogs(status: 400).first)
-      #expect(entry.0 == .error)
-      #expect(entry.1.contains("400"))
+      #expect(entry.level == .error)
+      #expect(entry.message.contains("400"))
     }
 
     @Test func successfulLinkLogsNoFailure() async {
       let entries = await Self.linkLogs(status: 200)
-      #expect(entries.allSatisfy { $0.0 != .warn && $0.0 != .error })
+      #expect(entries.isEmpty)
     }
   }
 }

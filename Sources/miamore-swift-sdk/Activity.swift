@@ -4,68 +4,52 @@ import Foundation
 import UIKit
 #endif
 
-@MainActor
+private struct MiaMoreAppOpenBody: Encodable {
+  let bundleId: String
+  let customerUserId: String
+  let openedAt: String
+  let tzOffsetMin: Int
+}
+
 extension MiaMoreSDK {
-  struct AppOpenBody: Codable, Sendable {
-    let bundleId: String
-    let customerUserId: String
-    let openedAt: String
-    let tzOffsetMin: Int
-
-    enum CodingKeys: String, CodingKey {
-      case bundleId
-      case customerUserId
-      case openedAt
-      case tzOffsetMin
-    }
-  }
-
   /// Manually track a basic app open event.
   ///
   /// Note: the SDK also auto-tracks this (1 event per ~30 minutes) after `configure()`.
   public static func trackAppOpen() async throws {
-    guard let cfg = configuration else { throw SDKError.notConfigured }
+    try await requireCore().trackAppOpen()
+  }
+}
 
-    let url = try MiaMoreHTTP.buildURL(baseURL: cfg.baseURL, path: "/v1/sdk/appOpen", query: [])
-
-    let tzOffsetMin = TimeZone.current.secondsFromGMT() / 60
-    let body = AppOpenBody(
-      bundleId: cfg.bundleId,
-      customerUserId: cfg.customerUserId,
-      openedAt: ISO8601DateFormatter().string(from: Date()),
-      tzOffsetMin: tzOffsetMin
+extension MiaMoreCore {
+  func trackAppOpen() async throws {
+    let secondsPerMinute = 60
+    let body = MiaMoreAppOpenBody(
+      bundleId: configuration.bundleId,
+      customerUserId: configuration.customerUserId,
+      openedAt: MiaMoreJSON.internetDateTimeFormatter.string(from: Date()),
+      tzOffsetMin: TimeZone.current.secondsFromGMT() / secondsPerMinute
     )
-
-    var req = URLRequest(url: url)
-    req.httpMethod = "POST"
-    req.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.setValue("application/json", forHTTPHeaderField: "Accept")
-    req.httpBody = try JSONEncoder().encode(body)
-
-    let (data, resp) = try await URLSession.shared.data(for: req)
-    guard let http = resp as? HTTPURLResponse else { throw SDKError.invalidResponse }
-
-    if http.statusCode >= 300 {
-      let body = String(data: data, encoding: .utf8)
-      throw SDKError.httpError(status: http.statusCode, body: body)
-    }
+    try await client.send(.post("/v1/sdk/appOpen", json: body))
   }
 }
 
 // MARK: - Auto tracking
 
+/// Sends `appOpen` on start and whenever the app becomes active, at most once per `minInterval`.
+///
+/// Stays on the main actor: UIKit posts the activation there, and it keeps two activations from both passing
+/// the interval check.
 @MainActor
 final class MiaMoreAppOpenAutoTracker {
-  static let shared = MiaMoreAppOpenAutoTracker()
+  /// 30 minutes.
+  private static let minInterval: TimeInterval = 30 * 60
 
-  private let userDefaults = UserDefaults.standard
+  private let currentCore: () -> MiaMoreCore?
   private var started = false
 
-  /// 30 minutes.
-  private let minInterval: TimeInterval = 30 * 60
-
-  private init() {}
+  init(currentCore: @escaping () -> MiaMoreCore?) {
+    self.currentCore = currentCore
+  }
 
   func startIfNeeded() {
     guard !started else { return }
@@ -88,38 +72,25 @@ final class MiaMoreAppOpenAutoTracker {
     Task { await self.sendIfNeeded() }
   }
 
-  private func key(bundleId: String) -> String {
-    "miamore.lastAppOpenSentAt.\(bundleId)"
-  }
+  func sendIfNeeded(now: Date = Date()) async {
+    guard let core = currentCore() else { return }
 
-  private func shouldSend(bundleId: String, now: Date) -> Bool {
-    let k = key(bundleId: bundleId)
-    let last = userDefaults.double(forKey: k)
-    if last <= 0 { return true }
-    return now.timeIntervalSince1970 - last >= minInterval
-  }
-
-  private func markSent(bundleId: String, now: Date) {
-    userDefaults.set(now.timeIntervalSince1970, forKey: key(bundleId: bundleId))
-  }
-
-  private func sendIfNeeded() async {
-    guard let cfg = MiaMoreSDK.configuration else { return }
-
-    let now = Date()
-    guard shouldSend(bundleId: cfg.bundleId, now: now) else { return }
+    let bundleId = core.configuration.bundleId
+    if let last = core.storage.lastAppOpen(bundleId: bundleId), now.timeIntervalSince(last) < Self.minInterval {
+      return
+    }
 
     // Mark before network call to avoid duplicate bursts.
-    markSent(bundleId: cfg.bundleId, now: now)
+    core.storage.setLastAppOpen(now, bundleId: bundleId)
 
     do {
-      try await MiaMoreSDK.trackAppOpen()
+      try await core.trackAppOpen()
     } catch {
       // If it fails, allow retry on next becomeActive by rolling back the timestamp.
       // (This is conservative: we prefer not losing the event.)
-      userDefaults.removeObject(forKey: key(bundleId: cfg.bundleId))
+      core.storage.setLastAppOpen(nil, bundleId: bundleId)
 
-      MiaMoreLog.log(.warn, "appOpen tracking failed (\(MiaMoreLog.summary(of: error))); will retry on next activation")
+      core.log.log(.warn, "appOpen tracking failed (\(MiaMoreLog.summary(of: error))); will retry on next activation")
     }
   }
 }

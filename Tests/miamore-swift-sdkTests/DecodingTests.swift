@@ -3,9 +3,7 @@ import Testing
 @testable import miamore_swift_sdk
 
 private func decodeStatus(_ json: String) throws -> MiaMoreSubscriptionStatus {
-  let decoder = JSONDecoder()
-  MiaMoreHTTP.decodeISODate(decoder)
-  return try decoder.decode(MiaMoreSubscriptionStatus.self, from: Data(json.utf8))
+  try MiaMoreJSON.decoder().decode(MiaMoreSubscriptionStatus.self, from: Data(json.utf8))
 }
 
 private func decodeBillingPlan(_ raw: String) throws -> MiaMoreSDK.BillingPlanType {
