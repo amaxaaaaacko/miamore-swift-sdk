@@ -57,6 +57,7 @@ final class FunnelSession: NSObject, ObservableObject {
   private let page: URL
   private let locale: String?
   private let store: FunnelStore
+  private let currentCore: @MainActor () -> MiaMoreCore?
   private let openExternal: @MainActor (URL) -> Void
   private var purchased = false
   private var timeoutTask: Task<Void, Never>?
@@ -66,11 +67,13 @@ final class FunnelSession: NSObject, ObservableObject {
     code: String,
     locale: String? = nil,
     store: FunnelStore = StoreKitFunnelStore(),
+    currentCore: @escaping @MainActor () -> MiaMoreCore? = { MiaMoreSDK.core },
     openExternal: @escaping @MainActor (URL) -> Void = FunnelSession.openOutside
   ) {
     page = url.appendingPathComponent("a").appendingPathComponent(code)
     self.locale = locale
     self.store = store
+    self.currentCore = currentCore
     self.openExternal = openExternal
 
     let configuration = WKWebViewConfiguration()
@@ -96,7 +99,7 @@ final class FunnelSession: NSObject, ObservableObject {
 
   func start(timeout: TimeInterval) {
     guard timeoutTask == nil else { return }
-    guard let configuration = MiaMoreSDK.configuration, let address = address(for: configuration) else {
+    guard let configuration = currentCore()?.configuration, let address = address(for: configuration) else {
       return unavailable("not_configured")
     }
     timeoutTask = Task { [weak self] in
@@ -126,9 +129,11 @@ final class FunnelSession: NSObject, ObservableObject {
     return parts?.url
   }
 
+  private var log: MiaMoreLog { currentCore()?.log ?? MiaMoreLog() }
+
   private func unavailable(_ reason: String) {
     guard phase != .unavailable else { return }
-    MiaMoreLog.log(.warn, "funnel is unavailable (\(reason)), showing the app's own screen")
+    log.log(.warn, "funnel is unavailable (\(reason)), showing the app's own screen")
     timeoutTask?.cancel()
     phase = .unavailable
     webView.stopLoading()
@@ -151,7 +156,7 @@ final class FunnelSession: NSObject, ObservableObject {
         reply(id, ["ok": true, "result": try await answer(method, params) ?? NSNull()])
       } catch {
         let reason = (error as? BridgeError)?.rawValue ?? MiaMoreLog.summary(of: error)
-        MiaMoreLog.log(.warn, "funnel: \(method) failed (\(reason))")
+        log.log(.warn, "funnel: \(method) failed (\(reason))")
         reply(id, ["ok": false, "error": reason])
       }
     }
