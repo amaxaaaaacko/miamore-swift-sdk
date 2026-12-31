@@ -159,6 +159,23 @@ import WebKit
     #expect(session.webView.url?.path == "/a/main")
   }
 
+  @Test func thePageIsAskedForWithTheKeyOfTheApp() async throws {
+    let (session, heard) = Self.open(try await PageServer(html: Self.page))
+
+    _ = try await Self.ask(session, "'ready', { protocol: 1 }")
+    let head = try #require(heard.server?.requests.first { $0.hasPrefix("GET /a/main?") })
+    #expect(head.contains("Authorization: Bearer \(StubBackend.apiKey)\r\n"))
+    // Addresses are written to logs.
+    #expect(!head.prefix { $0 != "\r\n" }.contains(StubBackend.apiKey))
+  }
+
+  @Test func aWrongKeyGivesWayToTheAppsOwnScreen() async throws {
+    let (session, heard) = Self.open(try await PageServer(status: 401, html: "{}"))
+
+    try await Self.wait { session.phase == .unavailable }
+    #expect(heard.unavailable == ["http_401"])
+  }
+
   @Test func aMissingFunnelGivesWayToTheAppsOwnScreen() async throws {
     let (session, heard) = Self.open(try await PageServer(status: 404, html: "{}"))
 
