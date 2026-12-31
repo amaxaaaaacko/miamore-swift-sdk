@@ -99,7 +99,7 @@ final class FunnelSession: NSObject, ObservableObject {
 
   func start(timeout: TimeInterval) {
     guard timeoutTask == nil else { return }
-    guard let configuration = currentCore()?.configuration, let address = address(for: configuration) else {
+    guard let configuration = currentCore()?.configuration, let request = request(for: configuration) else {
       return unavailable("not_configured")
     }
     timeoutTask = Task { [weak self] in
@@ -107,7 +107,15 @@ final class FunnelSession: NSObject, ObservableObject {
       guard !Task.isCancelled, let self, self.phase == .loading else { return }
       self.unavailable("timeout")
     }
-    webView.load(URLRequest(url: address))
+    webView.load(request)
+  }
+
+  /// The service gives a funnel only to builds with an SDK key of the same application.
+  func request(for configuration: MiaMoreSDK.Configuration) -> URLRequest? {
+    guard let address = address(for: configuration) else { return nil }
+    var request = URLRequest(url: address)
+    request.setValue("Bearer \(configuration.apiKey)", forHTTPHeaderField: "Authorization")
+    return request
   }
 
   /// Ids are only after the `#`: that part never leaves the phone.

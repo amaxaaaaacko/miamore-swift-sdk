@@ -197,6 +197,8 @@ From UIKit, wrap it in `UIHostingController(rootView:)`.
 - `onEvent` gets every step for the app's own analytics. The funnel already sends the Mixpanel events
   set in the admin, under the configured `customerUserId`.
 - `requestPush` asks for push permission when a funnel screen offers it.
+- The funnel opens only with the `apiKey` of the application it belongs to. Otherwise `fallback` is shown
+  and `onUnavailable` gets `http_401`.
 
 ---
 
